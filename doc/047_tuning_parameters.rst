@@ -152,9 +152,13 @@ with the same content on many hosts, is stored in separate pack files for such
 shared tree blobs. A client then downloads its own metadata and the shared
 metadata, but no metadata that only belongs to other groups.
 
-Grouping is limited to 256 groups, as each group holds an open temporary pack
-file while repacking. When there are more groups, ``prune`` prints a warning
-and does not group.
+The number of groups that get their own pack files is limited to 256, as each of
+them holds an open temporary pack file while repacking. When there are more
+groups, the largest ones by number of tree blobs get their own pack files and
+the remaining ones share common pack files. Groups that already have their own
+pack files are preferred over groups of similar size. This avoids repeated
+repacking in repositories with many groups. Shared tree blobs always keep their
+own pack files.
 
 With this option ``prune`` keeps the group of every tree blob in memory. This
 increases its memory usage for repositories that contain a lot of metadata.
