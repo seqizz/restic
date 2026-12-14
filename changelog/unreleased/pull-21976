@@ -5,7 +5,8 @@ shared pack files. As the local cache stores whole metadata pack files,
 clients had to download much more than their own metadata after each prune.
 
 With `prune --repack-group-by host,paths`, restic now stores the tree blobs of
-each snapshot group in separate pack files. The value should match the clients'
+each snapshot group in separate pack files. Tree blobs referenced by several
+groups get pack files of their own. The value should match the clients'
 `backup --group-by`. The first runs also rewrite fully used metadata pack files
 that mix several groups. Without the option `prune` behaves as before.
 

@@ -147,10 +147,14 @@ files once. This happens after all other repacking and within the
 ``--max-repack-size`` limit. A later ``prune`` without the option mixes the
 groups again in the pack files it repacks.
 
+A tree blob that is referenced by several groups, for example a directory
+with the same content on many hosts, is stored in separate pack files for such
+shared tree blobs. A client then downloads its own metadata and the shared
+metadata, but no metadata that only belongs to other groups.
+
 Grouping is limited to 256 groups, as each group holds an open temporary pack
 file while repacking. When there are more groups, ``prune`` prints a warning
-and does not group. A tree blob that is referenced by several groups is stored
-with one of them.
+and does not group.
 
 With this option ``prune`` keeps the group of every tree blob in memory. This
 increases its memory usage for repositories that contain a lot of metadata.

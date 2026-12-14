@@ -298,7 +298,14 @@ func printPruneStats(printer restic.Printer, stats repository.PruneStats) error 
 // grouped prune. Each of these groups keeps one temporary pack file open until
 // its pack is full or the repack ends, so the value bounds the number of open
 // files and the temporary disk usage (up to maxTreeGroups times the pack size).
+// The bucket for tree blobs shared by several groups adds one more pack file.
 const maxTreeGroups = 256
+
+// sharedTreeGroup is the group id of tree blobs that are referenced by more
+// than one snapshot group. These trees get pack files of their own, so that a
+// client reading them does not also download the private metadata of another
+// group. It is kept apart from group 0, the packer's fallback bucket.
+const sharedTreeGroup = math.MaxUint32
 
 // getUsedBlobs fills usedBlobs with the blobs still in use by non-ignored
 // snapshots. When a grouping is requested (a non-empty groupBy), it additionally
@@ -365,11 +372,12 @@ func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.
 	}
 
 	// Grouped mode: assign each tree blob to a snapshot group so the repack step
-	// can cluster tree blobs of the same group into shared pack files. This is a
-	// single global walk: groupingSet tags every tree blob with the first group
-	// that reaches it, and the shared underlying set makes StreamTrees skip trees
-	// already visited by an earlier group, so each tree is walked exactly once.
-	// Data blobs pass through untouched (they are not grouped).
+	// can cluster tree blobs of the same group into shared pack files. The groups
+	// are walked one after the other. groupingSet tags every tree blob with the
+	// group that reaches it, or with sharedTreeGroup once a second group reaches
+	// it. A tree that becomes shared is walked again, so that its whole subtree
+	// is moved to the shared-tree bucket. Each tree is therefore walked at most
+	// twice. Data blobs pass through untouched (they are not grouped).
 	// group id 0 is reserved for the shared/fallback bucket in the packer, so
 	// real groups start at 1.
 	gs := &groupingSet{inner: usedBlobs, treeGroups: make(map[restic.BlobHandle]uint32)}
@@ -388,22 +396,39 @@ func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.
 }
 
 // groupingSet wraps the used-blob set and records, for every tree blob, the
-// first snapshot group (cur) that references it. Data blobs pass through
-// untouched. It implements restic.FindBlobSet. It is not safe for concurrent
-// use; FindUsedBlobs serializes access with its own lock and the grouped walk
-// runs the groups sequentially.
+// snapshot group (cur) that references it, or sharedTreeGroup if several
+// groups reference it. Data blobs pass through untouched. It implements
+// restic.FindBlobSet. It is not safe for concurrent use; FindUsedBlobs
+// serializes access with its own lock and the grouped walk runs the groups
+// sequentially.
 type groupingSet struct {
 	inner      restic.FindBlobSet
 	treeGroups map[restic.BlobHandle]uint32
 	cur        uint32
 }
 
-func (s *groupingSet) Has(bh restic.BlobHandle) bool { return s.inner.Has(bh) }
+// Has reports a tree blob tagged with another group as absent, so that
+// FindUsedBlobs walks it again and Insert moves it and its subtree to the
+// shared-tree bucket. All groups that reach a tree also reach its subtree.
+// So the walk of the first group tags the whole subtree with that group, and
+// a single second walk marks the whole subtree as shared.
+func (s *groupingSet) Has(bh restic.BlobHandle) bool {
+	if !s.inner.Has(bh) {
+		return false
+	}
+	if bh.Type != restic.TreeBlob {
+		return true
+	}
+	g, ok := s.treeGroups[bh]
+	return !ok || g == s.cur || g == sharedTreeGroup
+}
 
 func (s *groupingSet) Insert(bh restic.BlobHandle) {
 	if bh.Type == restic.TreeBlob {
-		if _, ok := s.treeGroups[bh]; !ok {
+		if g, ok := s.treeGroups[bh]; !ok {
 			s.treeGroups[bh] = s.cur
+		} else if g != s.cur {
+			s.treeGroups[bh] = sharedTreeGroup
 		}
 	}
 	s.inner.Insert(bh)
